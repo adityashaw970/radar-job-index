@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
+      DAILY_WATCH: ${{ github.event_name == 'schedule' }}
       BOOTSTRAP: ${{ inputs.baseline || false }}
       INDEX_TAG: radar-${{ github.run_id }}-${{ github.run_attempt }}
     steps:

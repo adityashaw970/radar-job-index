@@ -17,8 +17,12 @@
   },
   "homepage": "https://github.com/adityashaw970/radar-job-index#readme",
   "dependencies": {
+    "htmlparser2": "12.0.0",
     "hyparquet": "1.35.3",
-    "hyparquet-compressors": "1.1.5"
+    "hyparquet-compressors": "1.1.5",
+    "ipaddr.js": "2.5.0",
+    "robots-parser": "3.1.2",
+    "tldts": "7.6.10"
   },
   "private": true
 }

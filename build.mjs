@@ -1,4 +1,5 @@
 import {employer,collect} from "./employers.mjs";
+import {watch} from "./watch.mjs";
 import fs from "node:fs";
 import {createHash} from "node:crypto";
 import {gzipSync} from "node:zlib";
@@ -80,7 +81,7 @@ function state(key,rows){
   return digest(buf);
 }
 function asset(key,lines){
-  const gzip=gzipSync(lines.join("\n")+"\n",{level:4});
+  const gzip=gzipSync(lines.length?lines.join("\n")+"\n":"",{level:4});
   if(gzip.length>128*1024**2)throw Error("Oversized patch");
   fs.writeFileSync(out+"/"+key+".jsonl.gz",gzip);
   return {bytes:gzip.length,sha256:digest(gzip)};
@@ -107,7 +108,7 @@ function baseline(key,records){
   try{
     for(let i=0;i<ids.length;i+=8192){
       const lines=ids.slice(i,i+8192).map(id=>id+" "+records.get(id));
-      const chunk=gzipSync(lines.join("\n")+"\n",{level:3});
+      const chunk=gzipSync(lines.length?lines.join("\n")+"\n":"",{level:3});
       fs.writeFileSync(fd,chunk);sum.update(chunk);
     }
   }finally{fs.closeSync(fd)}
@@ -142,7 +143,7 @@ async function build(key,revision,date,rows,extra=false){
     if(extra)full.push(line||JSON.stringify(row));
     if(line&&p)changes.push(line);
   }
-  if(!next.size||skipped>Math.max(5,next.size/20))throw Error("Invalid snapshot");
+  if((!next.size&&key!=="extra_direct")||skipped>Math.max(5,next.size/20))throw Error("Invalid snapshot");
   const entry={snapshot:date,revision,count:next.size,skipped,stateHash:state(key,next)};
   if(firms){
     const data=JSON.stringify([...firms].sort());
@@ -222,6 +223,19 @@ if(!filter){
     const {revision,date,rows}=await collect({json,download,current,out,feeds:result.feeds});
     await build("extra_openjobs",revision,date,rows,true);
   }catch(e){retain("extra_openjobs",e.message)}
+}
+if(!filter){
+  try{
+    const direct=await watch({prior,feeds:result.feeds,out,previous,scheduled:process.env.DAILY_WATCH==="true"});
+    await build("extra_direct",direct.revision,direct.date,direct.jobs,true);
+    result.watch=direct.metrics;
+  }catch(e){
+    if(prior?.watch?.sha256){
+      fs.copyFileSync(previous+"/state/watch.json.gz",out+"/state/watch.json.gz");
+      result.watch={...prior.watch,held:true};
+    }
+    retain("extra_direct",e.message);
+  }
 }
 for(const key of Object.keys(prior?.feeds||{}))if(!result.feeds[key]&&!result.errors.includes(key))retain(key,"Provider omitted");
 if(!keys.length||keys.filter(k=>result.feeds[k]&&!result.feeds[k].held).length<keys.length*0.8)throw Error("Too few verified feeds to publish");
