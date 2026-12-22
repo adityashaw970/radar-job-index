@@ -2,7 +2,8 @@ import fs from "node:fs";
 import {createHash} from "node:crypto";
 import {gzipSync} from "node:zlib";
 import {setTimeout as wait} from "node:timers/promises";
-import {columns,digest,diffRow,identity,project,readRows} from "./records.mjs";
+import {compare,deadlineBatch} from "./deadline.mjs";
+import {columns,digest,identity,project,readRows} from "./records.mjs";
 
 const base="https://storage.stapply.ai/jobs/v1/";
 const hf="https://huggingface.co/";
@@ -125,13 +126,14 @@ function nativeKey(platform,url){
 async function build(key,revision,date,rows,extra=false){
   const p=prior?.feeds[key];
   if(p&&Date.parse(p.snapshot)>Date.parse(date))throw Error("Snapshot rollback");
+  const batch=deadlineBatch(key,p,date);
   const old=loadState(key),next=new Map(),changes=[],full=[];
   const all=bootstrap&&!extra&&!fullTextSources.has(key)?new Map():null;
   let skipped=0;
   for await(const row of rows){
     if(!row)continue;
     let line;
-    try{line=diffRow(old,next,row)}catch{skipped++;continue}
+    try{line=compare(old,next,row,batch)}catch{skipped++;continue}
     if(line===undefined)continue;
     if(all)all.set(identity(row.url),line||JSON.stringify(row,(_,v)=>typeof v==="bigint"?String(v):v));
     if(extra)full.push(line||JSON.stringify(row));
@@ -146,6 +148,10 @@ async function build(key,revision,date,rows,extra=false){
       // Require a fresh upstream bootstrap instead of shipping suspect mass closures.
       entry.reset=true;
     }else{
+      if(batch?.count){
+        entry.deadlineShift={from:batch.from,to:batch.to,count:batch.count};
+        for(const line of batch.fixed)changes.push(line);
+      }
       entry.from=p.revision;entry.upserts=changes.length;entry.closed=old.size;
       for(const id of old.keys())changes.push(JSON.stringify({closed:id}));
       if(changes.length)Object.assign(entry,asset(key,changes));

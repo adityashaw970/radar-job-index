@@ -15,3 +15,20 @@ test("URL identity and delta round trip",()=>{
   assert.equal(project({is_stale:true}),null);
   assert.equal(project({...row,description:"not exported"}).description,undefined);
 });
+import {compare,deadlineBatch} from "./deadline.mjs";
+test("common deadline batches leave edits, fixed dates, new jobs and closures explicit",()=>{
+  const batch=deadlineBatch("successfactors",{snapshot:"2026-12-22"},"2026-12-23");
+  assert.equal(batch.from,"2027-01-21T00:00:00.000Z");
+  const job=(i,deadline,title="Engineer")=>({company:"Example",url:"https://example.org/"+i,title,deadline});
+  const old=new Map(),next=new Map(),direct=new Map();
+  for(const i of [1,2,3,4])diffRow(new Map(),old,job(i,batch.from));
+  assert.equal(compare(old,next,job(1,new Date(batch.to)),batch),null);
+  assert.equal(compare(old,next,job(2,batch.from),batch),null);
+  assert.ok(compare(old,next,job(3,batch.to,"New title"),batch));
+  assert.ok(compare(old,next,job(5,batch.to),batch));
+  assert.equal(batch.fixed.length,1);
+  assert.equal(batch.count,1);
+  assert.deepEqual([...old.keys()],[identity(job(4).url)]);
+  diffRow(new Map(),direct,job(1,batch.to));
+  assert.equal(next.get(identity(job(1).url)),direct.get(identity(job(1).url)));
+});
