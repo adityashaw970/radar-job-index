@@ -38,3 +38,19 @@ test("public pages only and no redirects to an unrelated domain",()=>{
  assert.equal(localTo("acme.org",new URL("https://acme.org.bogus.org/")),false);
  assert.equal(localTo("acme.org",new URL("https://jobs.acme.org/")),true);
 });
+test("first-party cards require an opening ID, matching URL, employer, title and location",()=>{
+ const page=home+"careers";
+ const card='<title>Acme Careers</title><div data-job-id="1234"><span class="location">Pune</span><a href="/careers/engineer-1234"><span class="job-display-name">Software Engineer</span></a></div>';
+ const parse=body=>parsePage(site,page,body,now).jobs;
+ assert.equal(parse(card)[0].location,"Pune");
+ assert.equal(parse(card.replace("engineer-1234","engineer-9999")).length,0);
+ assert.equal(parse(card.replace("Acme","Other")).length,0);
+ assert.equal(parse(card.replace("Pune","")).length,0);
+});
+test("board adapters reject incomplete pages and retain vacancy links",()=>{
+ const link=new URL("https://careers.smartrecruiters.com/Acme");
+ const partial={content:[{id:"12345678",name:"Developer"}],totalFound:2};
+ assert.throws(()=>readBoard(JSON.stringify(partial),site,link,"Acme",now));
+ partial.totalFound=1;
+ assert.equal(readBoard(JSON.stringify(partial),site,link,"Acme",now)[0].url,"https://jobs.smartrecruiters.com/Acme/12345678");
+});

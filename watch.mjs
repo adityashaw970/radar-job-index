@@ -6,6 +6,15 @@ import {inspectSite} from "./career-sites.mjs";
 import {employer} from "./employers.mjs";
 
 const day=86400000,ttl=3*day;
+// Public careers pages published by the employers. The entry must stay
+// within its own site. Verified listings still go through canonical deduplication.
+const entries={
+  "deshaw.com":"https://www.deshaw.com/careers",
+  "sarvam.ai":"https://www.sarvam.ai/careers",
+  "allenai.org":"https://allenai.org/careers",
+  "zerodha.com":"https://careers.zerodha.com/",
+  "deepmind.google":"https://deepmind.google/careers/"
+};
 const sources=[
   "https://yc-oss.github.io/api/companies/all.json",
   "https://raw.githubusercontent.com/Hipo/university-domains-list/master/world_universities_and_domains.json",
@@ -42,22 +51,29 @@ async function directory(covered){
       if(i===2){for(const line of s.trim().split("\n")){const c=JSON.parse(line);add(c.Name,c.URL,2)}}
     }catch{unavailable++}
   }
+  for(const [host,entry] of Object.entries(entries)){
+    const site=sites.get(host);
+    if(site){site.entry=entry;site.key=digest(entry).slice(0,20)}
+  }
   return {sites:[...sites.values()],unavailable};
 }
 
 export function schedule(sites,state,now){
   // Reserve capacity for both discovery and return visits. A sorted hash
   // avoids alphabetical bias. The next run resumes at the first unseen site.
+  const pinned=[];
   const lanes=Array.from({length:6},()=>[]);
   for(const s of sites){
     const last=state[s.key];
     if(last?.next>now)continue;
+    if(s.entry){pinned.push(s);continue}
     lanes[last?(last.live?.length?4:5):s.priority].push(s);
   }
   for(const lane of lanes)lane.sort((a,b)=>(state[a.key]?.next||0)-(state[b.key]?.next||0)||(a.key<b.key?-1:1));
   const slots=[4,3,4,0,5,4,1,4,3,2,4,5,0,4,1,3];
   const offsets=lanes.map(()=>0);let step=0;
   return ()=>{
+    if(pinned.length)return pinned.pop();
     for(let i=0;i<slots.length;i++){
       const k=slots[step++%slots.length];
       if(offsets[k]<lanes[k].length)return lanes[k][offsets[k]++];

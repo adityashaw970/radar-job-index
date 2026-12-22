@@ -19,11 +19,13 @@ function safe(raw,base){
 export function board(u){
   const h=u.hostname,first=u.pathname.split("/")[1];
   const code=u.pathname.startsWith("/embed/")?u.searchParams.get("for"):first;
+  if(h.endsWith(".bamboohr.com")&&first==="careers")return ["bamboohr",u.origin+"/careers/list"];
+  if(h.endsWith(".recruitee.com"))return ["recruitee",u.origin+"/api/offers/"];
   if(!/^[a-zA-Z0-9_-]{1,100}$/.test(code||""))return null;
   if(/^(job-)?boards(\.eu)?\.greenhouse\.io$/.test(h))return ["greenhouse","https://boards-api.greenhouse.io/v1/boards/"+code+"/jobs"];
   if(/^jobs(\.eu)?\.lever\.co$/.test(h))return ["lever","https://"+h.replace("jobs.","api.")+"/v0/postings/"+code+"?mode=json"];
   if(h==="jobs.ashbyhq.com")return ["ashby","https://jobs.ashbyhq.com/"+code];
-  if(h.endsWith(".recruitee.com"))return ["recruitee",u.origin+"/api/offers/"];
+  if(h==="careers.smartrecruiters.com"||h==="jobs.smartrecruiters.com")return ["smartrecruiters","https://api.smartrecruiters.com/v1/companies/"+code+"/postings?limit=100"];
   return null;
 }
 
@@ -72,19 +74,37 @@ export function parsePage(site,page,body,now){
     }
     for(const k of ["@graph","itemListElement","item","mainEntity"])visit(o[k],depth+1);
   }
+  const cards=[];
+  let depth=0,card=null,field=null;
   new Parser({
     onopentag(tag,a){
+      depth++;
+      if(!card&&/^[\w-]{3,90}$/.test(a["data-job-id"]||""))card={depth,id:a["data-job-id"]};
+      if(card){
+        if(tag==="a"){
+          const u=safe(a.href,page);
+          if(u&&localTo(site.host,u)&&u.href!==page&&u.pathname.split(/[-/.]/).includes(card.id))card.url=u.href;
+        }
+        const labels=(a.class||"").split(/\s+/);
+        const key=labels.some(c=>/^(?:job-display-name|job-title|job-name|posting-title)$/.test(c))?"title":
+          labels.some(c=>/^(?:job-)?location$/.test(c))?"location":labels.includes("category")?"department":"";
+        if(key)field={depth,key,value:""};
+      }
       if(tag==="a")anchor={href:a.href,text:""};
       if(tag==="iframe"||tag==="script")inspect(a.src,"");
       if(tag==="script"&&/^application\/ld\+json/i.test(a.type||""))script="";
       if(tag==="meta"&&a.property==="og:site_name")orgText+=" "+clean(a.content);
     },
     ontext(t){
+      if(field&&field.value.length<250)field.value+=t.slice(0,250);
       if(script!==null)script+=t;
       if(anchor&&anchor.text.length<100)anchor.text+=t.slice(0,100);
       if(orgText.length<10000&&script===null&&t.length<250)orgText+=" "+t;
     },
     onclosetag(tag){
+      if(field?.depth===depth&&card){card[field.key]=clean(field.value);field=null}
+      if(card?.depth===depth){cards.push(card);card=null}
+      depth--;
       if(tag==="a"&&anchor){inspect(anchor.href,anchor.text);anchor=null}
       if(tag==="script"&&script!==null){
         try{visit(JSON.parse(script))}catch{if(/JobPosting/.test(script))bad=true}
@@ -98,6 +118,13 @@ export function parsePage(site,page,body,now){
   }
   const title=canon(orgText.slice(0,250));
   const company=site.names.find(n=>canon(n).length>=3&&title.includes(canon(n)));
+  if(company&&careers.test(new URL(page).pathname.replace(/[-_/]/g," "))){
+    for(const {url,title,location,department} of cards){
+      if(!url||!title||!location){bad=true;continue}
+      const job=valid({company,url,title,location,department},now);
+      if(job){jobs.push(job);jobNodes++}
+    }
+  }
   if(/^(?:jobexpired|positionclosed|jobnolongeravailable|vacancyclosed)/.test(title))jobs.length=0;
   if(jobs.length>1){
     // A listing page is not a direct application link for every job in a list.
@@ -120,6 +147,17 @@ export function readBoard(raw,site,link,company,now){
       return {title:j.title,location:j.locationName,workplaceType:j.workplaceType,employmentType:j.employmentType,jobUrl:board(link)[1]+"/"+j.id}
     });
   }else data=JSON.parse(raw);
+  if(link.hostname.endsWith(".bamboohr.com")&&Array.isArray(data?.result)){
+    data=data.result.map(j=>({title:j.jobOpeningName,jobUrl:/^\d+$/.test(j.id)?link.origin+"/careers/"+j.id:null,
+      department:j.departmentLabel,employmentType:j.employmentStatusLabel,isRemote:j.isRemote,
+      location:[j.location?.city,j.location?.state].filter(Boolean).join(", ")}));
+  }
+  if(link.hostname.endsWith(".smartrecruiters.com")&&Array.isArray(data?.content)){
+    if(data.totalFound!==data.content.length)throw Error("Incomplete listings");
+    data=data.content.map(j=>({title:j.name,publishedAt:j.releasedDate,
+      jobUrl:/^\d+$/.test(j.id)?"https://jobs.smartrecruiters.com/"+link.pathname.split("/")[1]+"/"+j.id:null,
+      location:[j.location?.city,j.location?.region,j.location?.country].filter(Boolean).join(", ")}));
+  }
   const rows=Array.isArray(data)?data:data?.jobs||data?.offers;
   if(!Array.isArray(rows)||rows.length>2500||data?.meta?.total>rows.length)throw Error("Incomplete board");
   const jobs=[];
@@ -139,7 +177,7 @@ export function readBoard(raw,site,link,company,now){
   return jobs;
 }
 export async function inspectSite(site,read,now,signal){
-  const home="https://"+site.host+"/";
+  const home=site.entry||"https://"+site.host+"/";
   let owner,checked=0;
   const jobs=new Map(),seen=new Set(),queue=[home];
   let complete=true,authoritative=false,career=false;
@@ -156,7 +194,7 @@ export async function inspectSite(site,read,now,signal){
         authoritative=true;career=true;continue;
       }
       if(!localTo(site.host,u))continue;
-      const {url,body}=await read(raw,v=>localTo(site.host,v),signal);
+      const {url,body}=await read(raw,v=>localTo(site.host,v),signal,site.entry?2100000:1300000);
       seen.add(url);
       const page=parsePage(site,url,body,now);
       owner ||= page.company;
@@ -165,7 +203,10 @@ export async function inspectSite(site,read,now,signal){
       for(const row of page.jobs)jobs.set(identity(row.url),row);
       if(page.jobNodes)authoritative=true;
       queue.unshift(...page.boards.slice(0,2));
-      if(!page.jobs.length&&!page.boards.length)queue.push(...page.links.slice(0,5));
+      if(!page.jobs.length&&!page.boards.length){
+        const fresh=page.links.filter(x=>!seen.has(x)).slice(0,4);
+        if(checked===1)queue.push(...fresh);else queue.unshift(...fresh);
+      }
     }catch{
       if(raw===home)throw Error("Home unavailable");
       complete=false;
