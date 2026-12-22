@@ -1,0 +1,54 @@
+name: Build open job index
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 17 * * *"
+  push:
+    branches: [main]
+    paths: ["build.mjs", "records.mjs", ".github/workflows/index.yml", "package-lock.json"]
+permissions:
+  contents: write
+concurrency:
+  group: daily-index
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.repository.private == false && github.repository == 'adityashaw970/radar-job-index'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      INDEX_TAG: radar-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npm test
+      - name: Retrieve previous index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          last=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName // ""')
+          if [[ -n "$last" ]]; then
+            [[ "$last" =~ ^radar-[0-9]+-[0-9]+$ ]]
+            gh release download "$last" --dir previous --pattern 'manifest.json' --pattern 'state.tar' --pattern 'extra_*.full.jsonl.gz'
+            tar -xf previous/state.tar -C previous --no-same-owner --no-same-permissions
+          fi
+      - run: node --max-old-space-size=7000 build.mjs
+      - name: Publish complete job index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tar -cf out/state.tar -C out state
+          shopt -s nullglob
+          gh release create "$INDEX_TAG" --target "$GITHUB_SHA" --draft --title "Daily index $(date -u +%F)" --notes-file README.md out/manifest.json out/state.tar out/*.jsonl.gz
+          gh release edit "$INDEX_TAG" --draft=false --latest
+          gh release list --limit 30 --exclude-drafts --json tagName -q '.[5:][].tagName' | while read -r old; do
+            if [[ "$old" =~ ^radar-[0-9]+-[0-9]+$ && "$old" != "$INDEX_TAG" ]]; then
+              gh release delete "$old" --cleanup-tag --yes
+            fi
+          done

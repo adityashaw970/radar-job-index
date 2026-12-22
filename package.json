@@ -1,0 +1,24 @@
+{
+  "name": "radar-job-index",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": "node --test *.test.mjs",
+    "build": "node build.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/adityashaw970/radar-job-index.git"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/adityashaw970/radar-job-index/issues"
+  },
+  "homepage": "https://github.com/adityashaw970/radar-job-index#readme",
+  "dependencies": {
+    "hyparquet": "1.35.3",
+    "hyparquet-compressors": "1.1.5"
+  },
+  "private": true
+}
