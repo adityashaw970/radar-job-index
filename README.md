@@ -7,6 +7,7 @@ This project builds compact change files for job readers. Each successful build 
 - manifest.json identifies the build, previous tag, snapshot dates and provider revisions. Each source advances independently.
 - When the reader has the matching from revision, a provider's .jsonl.gz file carries changed records and closed URL identifiers. Verify its byte length and SHA-256 digest before committing any changes. Missing, held, failed or incomplete sources are never closure events.
 - A first primary build establishes the baseline. Bootstrap a primary provider from its matching original snapshot. Sources with an extra_ prefix also publish a .full.jsonl.gz snapshot for initial sync. These use ATS tenant labels, which may differ from employer names. Identical canonical posting URLs are excluded against their primary platform.
+- A manual build with the baseline option publishes ordered .base.jsonl.gz streams. Each record starts with its 32-character identity, a space and a JSON object. These allow readers to reconcile missing and closed URLs when their prior revision has aged out. Normal scheduled releases only carry primary changes.
 - state.tar contains only the builder's binary URL identifiers and record fingerprints. Job readers do not need it. The five latest releases are retained.
 - Run npm ci and npm test with Node 24. Use SAMPLE=apple,google node build.mjs in an empty working directory with the project files to sample two providers locally. The published workflow rejects sample builds.
 

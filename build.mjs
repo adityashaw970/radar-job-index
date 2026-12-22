@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import {createHash} from "node:crypto";
 import {gzipSync} from "node:zlib";
 import {setTimeout as wait} from "node:timers/promises";
 import {columns,digest,diffRow,identity,project,readRows} from "./records.mjs";
@@ -8,6 +9,8 @@ const hf="https://huggingface.co/";
 const open="edwarddgao/open-apply-jobs";
 const out="out",previous="previous";
 const tag=process.env.INDEX_TAG||"local";
+const bootstrap=process.env.BOOTSTRAP==="true";
+const fullTextSources=new Set(["apple","google","meta","eightfold","wellfound","ycombinator","weworkremotely","uber","tiktok","amazon"]);
 const filter=process.env.SAMPLE?.split(",").filter(Boolean);
 if(filter && process.env.GITHUB_ACTIONS)throw Error("Sample builds cannot publish");
 fs.mkdirSync(out+"/state",{recursive:true});
@@ -92,21 +95,51 @@ function retain(key,reason){
   }
   result.errors.push(key);console.warn(key,String(reason).slice(0,160));
 }
+// A one-time sorted baseline lets old readers merge their existing keys with
+// the current source, without rebuilding every local database row.
+function baseline(key,records){
+  const file=out+"/"+key+".base.jsonl.gz";
+  const sum=createHash("sha256");
+  const ids=[...records.keys()].sort();
+  const fd=fs.openSync(file,"w");
+  try{
+    for(let i=0;i<ids.length;i+=8192){
+      const lines=ids.slice(i,i+8192).map(id=>id+" "+records.get(id));
+      const chunk=gzipSync(lines.join("\n")+"\n",{level:3});
+      fs.writeFileSync(fd,chunk);sum.update(chunk);
+    }
+  }finally{fs.closeSync(fd)}
+  return {bytes:fs.statSync(file).size,sha256:sum.digest("hex")};
+}
+function nativeKey(platform,url){
+  try{
+    const u=new URL(url);
+    if(platform==="smartrecruiters")return u.pathname.match(/\/(\d{8,})/)?.[1];
+    if(platform==="workday") {
+      const id=u.pathname.match(/_([^/]+)\/?$/)?.[1];
+      if(id)return u.hostname.split(".")[0]+":"+id.toLowerCase();
+    }
+    if(platform==="greenhouse")return u.searchParams.get("gh_jid")||u.pathname.match(/\/jobs\/(\d+)/)?.[1];
+  }catch{}
+}
 async function build(key,revision,date,rows,extra=false){
   const p=prior?.feeds[key];
   if(p&&Date.parse(p.snapshot)>Date.parse(date))throw Error("Snapshot rollback");
   const old=loadState(key),next=new Map(),changes=[],full=[];
+  const all=bootstrap&&!extra&&!fullTextSources.has(key)?new Map():null;
   let skipped=0;
   for await(const row of rows){
     if(!row)continue;
     let line;
     try{line=diffRow(old,next,row)}catch{skipped++;continue}
     if(line===undefined)continue;
+    if(all)all.set(identity(row.url),line||JSON.stringify(row,(_,v)=>typeof v==="bigint"?String(v):v));
     if(extra)full.push(line||JSON.stringify(row));
     if(line&&p)changes.push(line);
   }
   if(!next.size||skipped>Math.max(5,next.size/20))throw Error("Invalid snapshot");
   const entry={snapshot:date,revision,count:next.size,skipped,stateHash:state(key,next)};
+  if(all)entry.base=baseline(key,all);
   if(extra)entry.full=asset(key+".full",full);
   if(p&&revision!==p.revision){
     if(old.size>Math.max(100,p.count*0.5)){
@@ -122,17 +155,24 @@ async function build(key,revision,date,rows,extra=false){
   console.log(key,entry.count,"changed",entry.upserts||0,"closed",entry.closed||0);
   return next;
 }
-async function* primary(key,info){
+async function* primary(key,info,native){
   const data=await download(base+key+"/jobs.parquet",info.parquet_size_bytes,info.parquet_sha256);
-  for await(const j of readRows(data,key==="paylocity"?[...columns,"ats_id"]:columns,info.rows))yield project(j,key);
+  for await(const j of readRows(data,key==="paylocity"?[...columns,"ats_id"]:columns,info.rows)){
+    const row=project(j,key);
+    if(row&&native){
+      const id=nativeKey(key,row.url);
+      if(id)native.add(id);
+    }
+    yield row;
+  }
 }
-async function* supplemental(parts,known){
+async function* supplemental(parts,known,native,key){
   for(const f of parts){
     const data=await download(hf+"datasets/"+open+"/resolve/main/"+f.rfilename,f.size,f.lfs?.sha256);
     for await(const j of readRows(data,["apply_url","title","source_slug","department","employment_type","posted_at","locations","remote"])){
       let id;
       try{id=identity(j.apply_url)}catch{continue}
-      if(!known.has(id))yield {url:j.apply_url,title:j.title,company:j.source_slug,
+      if(!known.has(id)&&!native?.has(nativeKey(key,j.apply_url)))yield {url:j.apply_url,title:j.title,company:j.source_slug,
         department:j.department,employment:j.employment_type,postedDate:j.posted_at,
         workplace:j.remote?"remote":"",location:(j.locations||[]).join(", ")};
     }
@@ -145,15 +185,16 @@ for(const k of keys){
     const info=manifest.by_ats[k],p=prior?.feeds[k];
     if(!/^[a-f0-9]{64}$/.test(info.parquet_sha256))throw Error("No upstream checksum");
     let known;
-    if(p?.revision===info.parquet_sha256) {
+    const native=hfParts.has(k)?new Set():null;
+    if(!bootstrap&&!native&&p?.revision===info.parquet_sha256) {
       fs.copyFileSync(statePath(previous,k),statePath(out,k));
       result.feeds[k]={snapshot,revision:p.revision,count:p.count,stateHash:p.stateHash};
       if(hfParts.has(k))known=loadState(k);
-    }else known=await build(k,info.parquet_sha256,snapshot,primary(k,info));
+    }else known=await build(k,info.parquet_sha256,snapshot,primary(k,info,native));
     if(hfParts.has(k)){
       const parts=hfParts.get(k);
-      const rev=digest(JSON.stringify([info.parquet_sha256,...parts.map(f=>f.lfs?.sha256||f.rfilename)]));
-      try{await build("extra_"+k,rev,parts[0].date,supplemental(parts,known),true)}
+      const rev=digest(JSON.stringify(["native-v1",info.parquet_sha256,...parts.map(f=>f.lfs?.sha256||f.rfilename)]));
+      try{await build("extra_"+k,rev,parts[0].date,supplemental(parts,known,native,k),true)}
       catch(e){retain("extra_"+k,e.message)}
     }
   }catch(e){retain(k,e.message)}
