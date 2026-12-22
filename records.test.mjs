@@ -32,3 +32,17 @@ test("common deadline batches leave edits, fixed dates, new jobs and closures ex
   diffRow(new Map(),direct,job(1,batch.to));
   assert.equal(next.get(identity(job(1).url)),direct.get(identity(job(1).url)));
 });
+
+import {matchedJob} from "./employers.mjs";
+test("supplement requires a matching company, ATS and tenant and recent evidence",()=>{
+  const c={name:"Example",slug:"org",ats:"lever"};
+  const db=new Map([["12",c]]);
+  const row={company_id:12,posting_id:"lever:org/role",title:"Engineer",last_seen_at:"2026-12-19",apply_url:"https://example.org/job"};
+  const match=(fields,known=[])=>matchedJob({...row,...fields},db,new Set(known),"2026-12-22");
+  assert.equal(match({}).company,"Example");
+  assert.equal(match({},["example"]),undefined);
+  assert.equal(match({posting_id:"lever:org2/role"}),undefined);
+  assert.equal(match({posting_id:"ashby:org/role"}),undefined);
+  assert.equal(match({company_id:13}),undefined);
+  assert.equal(match({last_seen_at:"2025-10-01"}),undefined);
+});

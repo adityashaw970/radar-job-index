@@ -23,14 +23,14 @@ export function project(j,key){
     employment:j.employment_type,department:j.department,experience:j.experience,
     postedDate:j.posted_at,deadline:j.application_deadline};
 }
-export async function* readRows(buffer,columns,expected){
+export async function* readRows(buffer,columns,expected,companies=false){
   const file={byteLength:buffer.length,async slice(a,b=buffer.length){
     return buffer.buffer.slice(buffer.byteOffset+a,buffer.byteOffset+b);
   }};
   const metadata=await parquetMetadataAsync(file);
   if(!Number(metadata.num_rows)||(expected!=null&&Number(metadata.num_rows)!==expected))throw Error("Unexpected row count");
   const available=columns.filter(k=>metadata.schema.some(s=>s.name===k));
-  if(!available.includes("title")||(!available.includes("url")&&!available.includes("apply_url")))throw Error("Missing job columns");
+  if(companies?available.length!==columns.length:!available.includes("title")||(!available.includes("url")&&!available.includes("apply_url")))throw Error("Missing job columns");
   let rowStart=0;
   for(const g of metadata.row_groups){
     const rowEnd=rowStart+Number(g.num_rows);

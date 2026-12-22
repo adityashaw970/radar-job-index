@@ -1,3 +1,4 @@
+import {employer,collect} from "./employers.mjs";
 import fs from "node:fs";
 import {createHash} from "node:crypto";
 import {gzipSync} from "node:zlib";
@@ -126,6 +127,7 @@ function nativeKey(platform,url){
 async function build(key,revision,date,rows,extra=false){
   const p=prior?.feeds[key];
   if(p&&Date.parse(p.snapshot)>Date.parse(date))throw Error("Snapshot rollback");
+  const firms=extra?null:new Set();
   const batch=deadlineBatch(key,p,date);
   const old=loadState(key),next=new Map(),changes=[],full=[];
   const all=bootstrap&&!extra&&!fullTextSources.has(key)?new Map():null;
@@ -135,12 +137,18 @@ async function build(key,revision,date,rows,extra=false){
     let line;
     try{line=compare(old,next,row,batch)}catch{skipped++;continue}
     if(line===undefined)continue;
+    if(firms)firms.add(employer(row.company));
     if(all)all.set(identity(row.url),line||JSON.stringify(row,(_,v)=>typeof v==="bigint"?String(v):v));
     if(extra)full.push(line||JSON.stringify(row));
     if(line&&p)changes.push(line);
   }
   if(!next.size||skipped>Math.max(5,next.size/20))throw Error("Invalid snapshot");
   const entry={snapshot:date,revision,count:next.size,skipped,stateHash:state(key,next)};
+  if(firms){
+    const data=JSON.stringify([...firms].sort());
+    fs.writeFileSync(out+"/state/"+key+".names",data);
+    entry.firms=digest(data);
+  }
   if(all)entry.base=baseline(key,all);
   if(extra)entry.full=asset(key+".full",full);
   if(p&&revision!==p.revision){
@@ -192,9 +200,10 @@ for(const k of keys){
     if(!/^[a-f0-9]{64}$/.test(info.parquet_sha256))throw Error("No upstream checksum");
     let known;
     const native=hfParts.has(k)?new Set():null;
-    if(!bootstrap&&!native&&p?.revision===info.parquet_sha256) {
+    if(!bootstrap&&!native&&p?.firms&&p.revision===info.parquet_sha256) {
+      fs.copyFileSync(previous+"/state/"+k+".names",out+"/state/"+k+".names");
       fs.copyFileSync(statePath(previous,k),statePath(out,k));
-      result.feeds[k]={snapshot,revision:p.revision,count:p.count,stateHash:p.stateHash};
+      result.feeds[k]={snapshot,revision:p.revision,count:p.count,stateHash:p.stateHash,firms:p.firms};
       if(hfParts.has(k))known=loadState(k);
     }else known=await build(k,info.parquet_sha256,snapshot,primary(k,info,native));
     if(hfParts.has(k)){
@@ -205,6 +214,14 @@ for(const k of keys){
     }
   }catch(e){retain(k,e.message)}
   if(budget<0)throw Error("Daily transfer cap reached");
+}
+if(!filter){
+  // Keep optional failures isolated from the primary providers.
+  try{
+    if(result.errors.some(k=>!k.startsWith("extra_")))throw Error("Primary source unavailable");
+    const {revision,date,rows}=await collect({json,download,current,out,feeds:result.feeds});
+    await build("extra_openjobs",revision,date,rows,true);
+  }catch(e){retain("extra_openjobs",e.message)}
 }
 for(const key of Object.keys(prior?.feeds||{}))if(!result.feeds[key]&&!result.errors.includes(key))retain(key,"Provider omitted");
 if(!keys.length||keys.filter(k=>result.feeds[k]&&!result.feeds[k].held).length<keys.length*0.8)throw Error("Too few verified feeds to publish");
